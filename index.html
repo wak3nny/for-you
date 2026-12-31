@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>* для тебя:</title>
+
+<!-- Telegram Mini App -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+
+<!-- Пиксельный шрифт с кириллицей -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+
+  html, body {
+    position:fixed; inset:0;
+    width:100vw; height:100vh;
+    background:#000000 !important;
+    overflow:hidden;
+    overscroll-behavior:none;
+  }
+  body {
+    font-family:'Press Start 2P', monospace;
+    color:#ffffff;
+    user-select:none; -webkit-user-select:none;
+    -webkit-touch-callout:none;
+    -webkit-tap-highlight-color:transparent;
+    touch-action:manipulation;
+  }
+
+  #scene {
+    position:fixed; inset:0; display:block;
+    image-rendering:crisp-edges;
+    image-rendering:pixelated;
+    touch-action:none;
+    z-index:1;
+  }
+
+  /* подпись под сердечком на старте */
+  #hint {
+    position:fixed; left:0; right:0;
+    text-align:center;
+    font-size:clamp(8px, 2.6vw, 12px);
+    color:#ffffff;
+    text-shadow:0 0 8px rgba(255,42,109,.8);
+    pointer-events:none;
+    z-index:5;
+    animation:hintPulse 2.2s ease-in-out infinite;
+    transition:opacity .45s ease;
+  }
+  #hint.hide { animation:none; opacity:0; }
+  @keyframes hintPulse { 0%,100%{opacity:.45} 50%{opacity:1} }
+
+  /* заголовок основной сцены */
+  #title {
+    position:fixed;
+    top:calc(14px + env(safe-area-inset-top, 0px));
+    left:0; right:0;
+    text-align:center;
+    font-size:clamp(10px, 3.2vw, 16px);
+    color:#ffffff;
+    text-shadow:0 0 10px rgba(255,126,179,.6);
+    opacity:0; transition:opacity 1.4s ease;
+    pointer-events:none;
+    z-index:5;
+  }
+  #title.show { opacity:1; }
+
+  /* диалоговое окно боя Undertale */
+  #dialog {
+    position:fixed;
+    left:12px; right:12px;
+    bottom:calc(10px + env(safe-area-inset-bottom, 0px));
+    height:24vh;               /* JS уточнит под реальную высоту экрана */
+    background:#000000;
+    border:4px solid #ffffff;  /* толстая белая рамка, без скруглений */
+    border-radius:0;
+    z-index:6;
+    opacity:0; transform:translateY(14px);
+    transition:opacity .6s ease, transform .6s ease;
+  }
+  #dialog.show { opacity:1; transform:none; }
+
+  #scroll {
+    width:100%; height:100%;
+    overflow-y:auto;
+    padding:10px 12px;
+    scrollbar-width:none; -ms-overflow-style:none;
+    touch-action:pan-y;
+  }
+  #scroll::-webkit-scrollbar { display:none; }
+
+  .ln {
+    font-size:clamp(8px, 2.5vw, 11px);
+    line-height:1.75;
+    min-height:1.75em;
+    white-space:pre-wrap;
+    word-break:break-word;
+  }
+
+  /* ретро-подсветка синтаксиса */
+  .pl { color:#ffffff; }
+  .kw { color:#ff7eb3; }
+  .st { color:#ffd700; }
+  .fn { color:#7de3ff; }
+  .nm { color:#7de3ff; }
+  .cm { color:rgba(255,255,255,.52); }
+  .au { color:#ffd700; }
+
+  #cursor {
+    display:inline-block;
+    width:.6em; height:1.05em;
+    background:#ffffff;
+    vertical-align:text-bottom;
+    animation:blink 1s steps(2, start) infinite;
+  }
+  @keyframes blink { to { visibility:hidden; } }
+
+  #arrow {
+    position:absolute; right:10px; bottom:8px;
+    width:0; height:0;
+    border-left:6px solid transparent;
+    border-right:6px solid transparent;
+    border-top:8px solid #ffd700;
+    opacity:0;
+  }
+  #arrow.on { opacity:1; animation:blink 1s steps(2, start) infinite; }
+</style>
+</head>
+<body>
+
+<canvas id="scene"></canvas>
+<div id="hint">* нажми на меня.</div>
+<div id="title">* для тебя:</div>
+
+<div id="dialog">
+  <div id="scroll"><div id="code"><span id="cursor"></span></div></div>
+  <div id="arrow"></div>
+</div>
+
+<audio id="music" src="music.mp3" loop preload="auto"></audio>
+
+<script>
+'use strict';
+
+/* ================= Telegram ================= */
+const tg = window.Telegram?.WebApp;
+try {
+  window.Telegram?.WebApp?.expand();
+  window.Telegram?.WebApp?.ready();
+  tg?.setHeaderColor?.('#000000');
+  tg?.setBackgroundColor?.('#000000');
+  tg?.disableVerticalSwipes?.();
+} catch (e) {}
+
+/* ================= DOM ================= */
+const canvas   = document.getElementById('scene');
+const ctx      = canvas.getContext('2d');
+const hintEl   = document.getElementById('hint');
+const titleEl  = document.getElementById('title');
+const dialogEl = document.getElementById('dialog');
+const scrollEl = document.getElementById('scroll');
+const codeEl   = document.getElementById('code');
+const cursorEl = document.getElementById('cursor');
+const arrowEl  = document.getElementById('arrow');
+const musicEl  = document.getElementById('music');
+
+/* ================= палитра и пиксельные спрайты ================= */
+const PAL = { red:'#ff2a6d', pink:'#ff7eb3', gold:'#ffd700', white:'#ffffff' };
+
+/* душа 16x16 */
+const SOUL = [
+"................",
+"................",
+"..XXXX....XXXX..",
+".XXXXXX..XXXXXX.",
+".XXXXXXXXXXXXXX.",
+".XXXXXXXXXXXXXX.",
+".XXXXXXXXXXXXXX.",
+"..XXXXXXXXXXXX..",
+"...XXXXXXXXXX...",
+"....XXXXXXXX....",
+".....XXXXXX.....",
+"......XXXX......",
+".......XX.......",
+"................",
+"................",
+"................"
+];
+/* маленькое сердечко 7x6 (для касаний) */
+const MINI = [".XX.XX.","XXXXXXX","XXXXXXX",".XXXXX.","..XXX..","...X..."];
+/* SAVE-звезда 9x9 */
+const STAR = ["....X....","....X....","...XXX...","..XXXXX..","XXXXXXXXX","..XXXXX..","...XXX...","....X....","....X...."];
+/* искристый плюс 5x5 (звёздочки внутри 3D-сердца) */
+const PLUS = ["..X..","..X..","XXXXX","..X..","..X.."];
+
+function makeSprite(rows, color, centerWhite) {
+  const c = document.createElement('canvas');
+  c.width = rows[0].length; c.height = rows.length;
+  const g = c.getContext('2d');
+  g.fillStyle = color;
+  rows.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] === 'X') g.fillRect(x, y, 1, 1); });
+  if (centerWhite) { g.fillStyle = '#ffffff'; g.fillRect((c.width/2)|0, (c.height/2)|0, 1, 1); }
+  return c;
+}
+
+let soulSpr, starSpr, miniSpr, plusGold, plusWhite, plusPink;
+function makeSprites() {
+  soulSpr   = makeSprite(SOUL, PAL.red);
+  starSpr   = makeSprite(STAR, PAL.gold, true);
+  miniSpr   = {};
+  miniSpr[PAL.red]   = makeSprite(MINI, PAL.red);
+  miniSpr[PAL.pink]  = makeSprite(MINI, PAL.pink);
+  miniSpr[PAL.white] = makeSprite(MINI, PAL.white);
+  miniSpr[PAL.gold]  = makeSprite(MINI, PAL.gold);
+  plusGold  = makeSprite(PLUS, PAL.gold);
+  plusWhite = makeSprite(PLUS, PAL.white);
+  plusPink  = makeSprite(PLUS, PAL.pink);
+}
+
+/* ================= состояние ================= */
+let W = 0, H = 0, dpr = 1;
+let cx = 0, cyS = 0, cyM = 0, R = 100, u = 3, cellBase = 6;
+let heartRect = { x:0, y:0, size:96 };
+let state = 'start';          // start -> explode -> gather -> main
+let stateT = 0, time = 0, last = performance.now();
+let rot = 0, amb = 0, flash = 0;
+let cloud = [], dust = [], saveStars = [], bursts = [];
+
+const pick = a => a[(Math.random() * a.length) | 0];
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+
+/* ================= размеры (devicePixelRatio) ================= */
+function fit() {
+  W = window.innerWidth; H = window.innerHeight;
+  dpr = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width  = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  canvas.style.width  = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+
+  cx  = Math.round(W / 2);
+  cyS = Math.round(H * 0.44);           // центр стартовой души
+  cyM = Math.round(H * 0.40);           // центр 3D-сердца
+  R   = Math.min(W * 0.33, H * 0.21);   // радиус 3D-сердца
+  u   = Math.max(2, Math.round(R / 30));
+  cellBase = Math.max(4, Math.min(12, Math.floor(Math.min(W, H) * 0.34 / 16)));
+
+  const s = 16 * cellBase;
+  heartRect = { x: cx - s / 2, y: cyS - s / 2, size: s };
+  hintEl.style.top = Math.round(cyS + s / 2 + 28) + 'px';
+  dialogEl.style.height = Math.round(H * 0.24) + 'px';
+
+  makeAmbient();
+}
+
+/* ================= фоновая россыпь и SAVE-звёзды ================= */
+function makeAmbient() {
+  dust = [];
+  for (let i = 0; i < 44; i++) {
+    const q = Math.random();
+    dust.push({
+      x: Math.random() * W, y: Math.random() * H,
+      s: Math.random() < 0.3 ? 2 : 1,
+      v: 4 + Math.random() * 10,
+      ph: Math.random() * 6.28, tw: 0.5 + Math.random() * 1.5,
+      col: q < 0.5 ? PAL.white : q < 0.85 ? PAL.pink : PAL.gold
+    });
+  }
+  saveStars = [];
+  for (let i = 0; i < 7; i++) {
+    let x = 0, y = 0, tries = 0;
+    do {
+      x = W * (0.06 + Math.random() * 0.88);
+      y = H * (0.10 + Math.random() * 0.54);
+      tries++;
+    } while (Math.hypot(x - cx, y - cyM) < R * 1.5 && tries < 30);
+    saveStars.push({ x, y, cell: Math.random() < 0.5 ? 2 : 3, ph: Math.random() * 6.28 });
+  }
+}
+
+/* ================= облако точек 3D-сердца ================= */
+function heartCurve(t) {
+  return [
+    16 * Math.pow(Math.sin(t), 3) / 17,
+    (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)) / 17
+  ];
+}
+function makeCloud() {
+  cloud = [];
+  const N = Math.round(Math.min(950, Math.max(500, Math.min(W, H) * 1.9)));
+  for (let i = 0; i < N; i++) {
+    const t = Math.random() * Math.PI * 2;
+    const rr = Math.random() < 0.22 ? 1 : Math.sqrt(Math.random());
+    const c = heartCurve(t);
+    const puff = Math.sqrt(Math.max(0, 1 - rr * rr));
+    const star = Math.random() < 0.055;
+    const q = Math.random();
+    let col, alt;
+    if (star)            { col = q < 0.6 ? PAL.gold : PAL.white; alt = PAL.white; }
+    else if (q < 0.62)   { col = PAL.red;   alt = PAL.pink; }
+    else if (q < 0.87)   { col = PAL.pink;  alt = PAL.red;  }
+    else if (q < 0.95)   { col = PAL.white; alt = PAL.pink; }
+    else                 { col = PAL.gold;  alt = PAL.white; }
+    cloud.push({
+      x: c[0] * rr + (Math.random() - 0.5) * 0.02,
+      y: c[1] * rr + (Math.random() - 0.5) * 0.02,
+      z: (Math.random() < 0.5 ? -1 : 1) * puff * 0.45 * (0.5 + 0.5 * Math.random()),
+      col, alt, star,
+      ph: Math.random() * 6.28, tw: 0.6 + Math.random() * 1.8,
+      delay: Math.random() * 0.55, seed: Math.random(),
+      sx: 0, sy: 0, vx: 0, vy: 0, px: 0, py: 0, dz: 0, per: 1
+    });
+  }
+}
+
+/* ================= звук ================= */
+let actx = null, blipGain = null, musicStarted = false;
+musicEl.volume = 0;
+
+function initAudio() {
+  musicStarted = true;
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = actx.createMediaElementSource(musicEl);
+    const g = actx.createGain();
+    g.gain.setValueAtTime(0.0001, actx.currentTime);
+    g.gain.linearRampToValueAtTime(0.7, actx.currentTime + 3);   // плавное нарастание
+    src.connect(g); g.connect(actx.destination);
+    blipGain = actx.createGain(); blipGain.gain.value = 0.025;
+    blipGain.connect(actx.destination);
+    actx.resume && actx.resume();
+  } catch (e) { actx = null; }
+  const pr = musicEl.play();
+  if (pr && pr.catch) pr.catch(() => {});   // нет music.mp3 — приложение всё равно работает
+}
+
+/* тихий 8-битный «блип» печатной машинки */
+function blip() {
+  if (!actx || !blipGain) return;
+  try {
+    const t0 = actx.currentTime;
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'square';
+    o.frequency.value = 540 + Math.random() * 140;
+    g.gain.setValueAtTime(0.5, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.055);
+    o.connect(g); g.connect(blipGain);
+    o.start(t0); o.stop(t0 + 0.06);
+  } catch (e) {}
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!musicStarted) return;
+  if (document.hidden) musicEl.pause();
+  else { const pr = musicEl.play(); if (pr && pr.catch) pr.catch(() => {}); }
+});
+
+/* ================= искры и мини-сердечки от касаний ================= */
+function spawnBurst(x, y, ns, nh) {
+  for (let i = 0; i < ns; i++) {
+    const a = Math.random() * 6.283, sp = 60 + Math.random() * 240;
+    bursts.push({ kind:0, x, y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp - 50,
+      g:230, ttl:0.45 + Math.random()*0.45, life:0,
+      col:pick([PAL.white, PAL.pink, PAL.red, PAL.gold]), s:Math.random() < 0.5 ? 2 : 3 });
+  }
+  for (let i = 0; i < nh; i++) {
+    bursts.push({ kind:1, x, y, vx:(Math.random()-0.5)*130, vy:-(40 + Math.random()*90),
+      g:-26, ttl:1.0 + Math.random()*0.6, life:0,
+      col:pick([PAL.red, PAL.red, PAL.pink, PAL.white]), cell:2, wig:Math.random()*6.28 });
+  }
+  if (bursts.length > 350) bursts.splice(0, bursts.length - 350);
+}
+
+function drawBursts(dt) {
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i];
+    b.life += dt;
+    if (b.life >= b.ttl) { bursts.splice(i, 1); continue; }
+    b.vx *= Math.exp(-1.3 * dt);
+    b.vy += b.g * dt;
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.kind === 1) b.x += Math.sin(b.life * 9 + b.wig) * 14 * dt;
+    const f = b.life / b.ttl;
+    ctx.globalAlpha = f < 0.6 ? 1 : 1 - (f - 0.6) / 0.4;
+    if (b.kind === 1) {
+      ctx.drawImage(miniSpr[b.col], Math.round(b.x - 7*b.cell/2), Math.round(b.y - 3*b.cell), 7*b.cell, 6*b.cell);
+    } else {
+      ctx.fillStyle = b.col;
+      ctx.fillRect(Math.round(b.x), Math.round(b.y), b.s, b.s);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ================= клик по душе: взрыв ================= */
+function begin() {
+  if (state !== 'start') return;
+  initAudio();
+
+  const cells = [];
+  SOUL.forEach((row, r) => { for (let c = 0; c < 16; c++) if (row[c] === 'X') cells.push([c, r]); });
+  const r = heartRect, cs = r.size / 16, hcx = r.x + r.size/2, hcy = r.y + r.size/2;
+  for (const p of cloud) {
+    const c = cells[(Math.random() * cells.length) | 0];
+    p.sx = r.x + c[0]*cs + Math.random()*cs;
+    p.sy = r.y + c[1]*cs + Math.random()*cs;
+    const a = Math.atan2(p.sy - hcy, p.sx - hcx) + (Math.random() - 0.5) * 1.1;
+    const sp = (70 + Math.random() * 300) * (Math.min(W, H) / 420);
+    p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp;
+  }
+  state = 'explode'; stateT = 0; flash = 1;
+  spawnBurst(hcx, hcy, 40, 10);
+  hintEl.classList.add('hide');
+  setTimeout(() => titleEl.classList.add('show'), 450);
+  setTimeout(() => { dialogEl.classList.add('show'); setTimeout(stepType, 600); }, 1350);
+}
+
+/* ================= ввод ================= */
+let pressing = false, lastTrail = 0;
+canvas.addEventListener('pointerdown', e => {
+  pressing = true;
+  const x = e.clientX, y = e.clientY;
+  if (state === 'start') {
+    const r = heartRect, pad = 26;
+    if (x >= r.x - pad && x <= r.x + r.size + pad && y >= r.y - pad && y <= r.y + r.size + pad) begin();
+    else spawnBurst(x, y, 8, 0);
+  } else {
+    spawnBurst(x, y, 14, 7);
+  }
+  if (actx && actx.state === 'suspended') actx.resume();
+});
+window.addEventListener('pointerup',     () => pressing = false);
+window.addEventListener('pointercancel', () => pressing = false);
+canvas.addEventListener('pointermove', e => {
+  if (!pressing || state === 'start') return;
+  const now = performance.now();
+  if (now - lastTrail > 90) { lastTrail = now; spawnBurst(e.clientX, e.clientY, 4, 1); }
+});
+document.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('touchmove', e => {
+  if (!e.target.closest('#dialog')) e.preventDefault();
+}, { passive:false });
+document.addEventListener('gesturestart', e => e.preventDefault());
+
+/* ================= псевдокод + печатная машинка ================= */
+const CODE = `* file: soul_bloom.py
+
+# решимость: 100%
+from undertale import Soul
+
+soul = Soul(color="#ff2a6d")
+
+def pulse_soul():
+    while soul.alive:
+        soul.beat()   # тук. тук.
+        yield "тепло"
+
+def save_memories():
+    for m in moments:
+        if m.with_you:
+            save(point=m)
+    # * файл сохранён.
+
+def bloom():
+    sky = Stars(count=999)
+    for s in sky:
+        s.shine(for_you=True)
+
+render(title="для тебя:")
+
+# * ты наполняешься решимостью.
+# * сохранено. навсегда.`;
+
+const RX = /(^\*)|(#.*)|("[^"]*")|\b(from|import|def|while|for|in|if|yield|return|True|False)\b|(\d+)|([A-Za-z_]\w*)(?=\()|\b(Soul|Stars)\b/g;
+
+function tokenize(line) {
+  const out = []; let lastI = 0, m;
+  RX.lastIndex = 0;
+  while ((m = RX.exec(line))) {
+    if (m.index > lastI) out.push(['pl', line.slice(lastI, m.index)]);
+    const cls = m[1] ? 'au' : m[2] ? 'cm' : m[3] ? 'st' : m[4] ? 'kw' : m[5] ? 'nm' : 'fn';
+    out.push([cls, m[0]]);
+    lastI = m.index + m[0].length;
+  }
+  if (lastI < line.length) out.push(['pl', line.slice(lastI)]);
+  return out;
+}
+
+const codeLines = CODE.split('\n').map(tokenize);
+let tl = 0, tsi = 0, tci = 0, lineEl = null, spanEl = null, charsTyped = 0;
+
+function scrollDown() { scrollEl.scrollTop = scrollEl.scrollHeight; }
+function newLine() {
+  lineEl = document.createElement('div');
+  lineEl.className = 'ln';
+  codeEl.appendChild(lineEl);
+  lineEl.appendChild(cursorEl);
+  spanEl = null;
+}
+function stepType() {
+  if (tl >= codeLines.length) { arrowEl.classList.add('on'); scrollDown(); return; }
+  const toks = codeLines[tl];
+  if (!lineEl) newLine();
+  if (tsi >= toks.length) {                       // конец строки
+    tl++; tsi = 0; tci = 0; lineEl = null;
+    scrollDown();
+    setTimeout(stepType, toks.length ? 230 : 120);
+    return;
+  }
+  const tok = toks[tsi];
+  if (!spanEl) {
+    spanEl = document.createElement('span');
+    spanEl.className = tok[0];
+    lineEl.insertBefore(spanEl, cursorEl);
+  }
+  const ch = tok[1][tci];
+  spanEl.textContent += ch;
+  tci++; charsTyped++;
+  if (tci >= tok[1].length) { tsi++; tci = 0; spanEl = null; }
+  if (ch !== ' ' && charsTyped % 2 === 0) blip();
+  scrollDown();
+  setTimeout(stepType, 22 + Math.random() * 18);
+}
+
+/* ================= отрисовка ================= */
+function beat(t) {                                 // «тук-тук», как сердцебиение
+  const b = t % 1.15;
+  const g = (m, s) => Math.exp(-((b - m) * (b - m)) / (2 * s * s));
+  return 1 + 0.085 * (g(0.10, 0.05) + 0.55 * g(0.32, 0.055));
+}
+
+function drawStart() {
+  const breath = 0.5 + 0.5 * Math.sin(time * 2.1);
+  const size = Math.round(16 * cellBase * (1 + 0.045 * Math.sin(time * 2.1)));
+  const x = Math.round(cx - size / 2), y = Math.round(cyS - size / 2);
+  heartRect = { x, y, size };
+  const g = ctx.createRadialGradient(cx, cyS, 4, cx, cyS, size * 1.15);
+  g.addColorStop(0, 'rgba(255,42,109,' + (0.20 + 0.12 * breath).toFixed(3) + ')');
+  g.addColorStop(1, 'rgba(255,42,109,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - size * 1.2, cyS - size * 1.2, size * 2.4, size * 2.4);
+  ctx.drawImage(soulSpr, x, y, size, size);        // nearest-neighbor: пиксели идеально резкие
+}
+
+function drawAmbient() {
+  if (amb <= 0) return;
+  for (const d of dust) {
+    d.y -= d.v * (1/60);
+    if (d.y < -3) { d.y = H + 3; d.x = Math.random() * W; }
+    ctx.globalAlpha = (0.10 + 0.38 * (0.5 + 0.5 * Math.sin(time * d.tw + d.ph))) * amb;
+    ctx.fillStyle = d.col;
+    ctx.fillRect(Math.round(d.x), Math.round(d.y), d.s, d.s);
+  }
+  for (const s of saveStars) {
+    const tw = 0.30 + 0.65 * Math.abs(Math.sin(time * 1.1 + s.ph));
+    const cell = s.cell + (Math.sin(time * 0.9 + s.ph) > 0.78 ? 1 : 0);
+    const x = s.x + Math.sin(time * 0.22 + s.ph * 2) * 9;
+    const y = s.y + Math.sin(time * 0.45 + s.ph) * 7;
+    ctx.globalAlpha = tw * amb;
+    ctx.drawImage(starSpr, Math.round(x - 4.5 * cell), Math.round(y - 4.5 * cell), 9 * cell, 9 * cell);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawExplode(dt) {
+  ctx.globalAlpha = 0.95;
+  for (const p of cloud) {
+    p.sx += p.vx * dt; p.sy += p.vy * dt;
+    const d = Math.exp(-1.7 * dt);
+    p.vx *= d; p.vy *= d;
+    ctx.fillStyle = p.col;
+    const s = 2 + (p.seed > 0.6 ? 1 : 0);
+    ctx.fillRect(Math.round(p.sx), Math.round(p.sy), s, s);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawCloud(dt) {
+  const pulse = beat(time);
+  const ca = Math.cos(rot), sa = Math.sin(rot);
+  const tilt = -0.16 + Math.sin(time * 0.5) * 0.05;
+  const cb = Math.cos(tilt), sb = Math.sin(tilt);
+  const cym = cyM + Math.sin(time * 0.8) * 5;
+  const FOV = 3.4;
+
+  for (const p of cloud) {
+    const x1 = p.x * ca + p.z * sa, z1 = p.z * ca - p.x * sa;
+    const y1 = p.y * cb - z1 * sb, z2 = p.y * sb + z1 * cb;
+    const per = FOV / (FOV - z2 * pulse * 0.9);
+    const tx = cx + x1 * R * pulse * per;
+    const ty = cym - y1 * R * pulse * per;
+    if (state === 'gather') {
+      if (stateT > p.delay) {
+        const k = 1 - Math.exp(-3.2 * dt);         // плавная сборка к вращающейся цели
+        p.sx += (tx - p.sx) * k;
+        p.sy += (ty - p.sy) * k;
+      } else {
+        p.sx += p.vx * dt; p.sy += p.vy * dt;
+        const d = Math.exp(-1.6 * dt); p.vx *= d; p.vy *= d;
+      }
+      p.px = p.sx; p.py = p.sy;
+    } else {
+      p.px = tx + Math.sin(time * 2.2 + p.ph) * 0.8;
+      p.py = ty + Math.cos(time * 2.0 + p.ph) * 0.8;
+    }
+    p.dz = z2; p.per = per;
+  }
+  cloud.sort((a, b) => a.dz - b.dz);               // дальние пиксели — под ближними
+
+  const glowB = 1 + (pulse - 1) * 9;
+
+  /* мягкое свечение (аддитивный слой) */
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of cloud) {
+    const da = clamp01((p.dz + 1.15) / 2.3);
+    const tw = 0.6 + 0.4 * Math.sin(time * p.tw + p.ph);
+    const gs = Math.max(2, Math.round(u * 3 * p.per));
+    ctx.globalAlpha = Math.min(0.4, (0.04 + 0.11 * da * tw) * glowB);
+    ctx.fillStyle = p.col;
+    ctx.fillRect(Math.round(p.px - gs / 2), Math.round(p.py - gs / 2), gs, gs);
+  }
+
+  /* резкие ядра-пиксели и 8-битные звёздочки */
+  ctx.globalCompositeOperation = 'source-over';
+  for (const p of cloud) {
+    const da = clamp01((p.dz + 1.15) / 2.3);
+    const tw = 0.62 + 0.38 * Math.sin(time * p.tw + p.ph);
+    ctx.globalAlpha = (0.30 + 0.70 * da) * tw;
+    if (p.star) {
+      const s = Math.max(1, Math.round(u * 0.6 * p.per));
+      const spr = p.col === PAL.gold ? plusGold : p.col === PAL.white ? plusWhite : plusPink;
+      ctx.drawImage(spr, Math.round(p.px - 2.5 * s), Math.round(p.py - 2.5 * s), 5 * s, 5 * s);
+    } else {
+      let col = Math.sin(time * 0.7 + p.ph * 2) > 0.25 ? p.col : p.alt;   // переливы
+      if (Math.sin(time * p.tw * 1.7 + p.ph) > 0.992) col = PAL.white;    // редкие вспышки
+      const s = Math.max(1, Math.round(u * (0.55 + 0.45 * da) * p.per));
+      ctx.fillStyle = col;
+      ctx.fillRect(Math.round(p.px - s / 2), Math.round(p.py - s / 2), s, s);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ================= главный цикл ================= */
+function loop(ts) {
+  const dt = Math.min(0.05, Math.max(0, (ts - last) / 1000));
+  last = ts; time += dt; stateT += dt;
+
+  if (state === 'gather' || state === 'main') {
+    rot += dt * 0.55;
+    amb = Math.min(1, amb + dt / 1.6);
+  }
+  if (state === 'explode' && stateT > 0.85)      { state = 'gather'; stateT = 0; }
+  else if (state === 'gather' && stateT > 2.4)   { state = 'main';   stateT = 0; }
+
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, W, H);
+
+  if (flash > 0) {
+    const g = ctx.createRadialGradient(cx, cyS, 2, cx, cyS, R * 1.3);
+    g.addColorStop(0,   'rgba(255,255,255,' + (0.5 * flash).toFixed(3) + ')');
+    g.addColorStop(0.4, 'rgba(255,42,109,'  + (0.3 * flash).toFixed(3) + ')');
+    g.addColorStop(1,   'rgba(255,42,109,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - R * 1.4, cyS - R * 1.4, R * 2.8, R * 2.8);
+    flash = Math.max(0, flash - dt * 2.0);
+  }
+
+  if (state === 'start') {
+    drawStart();
+  } else {
+    drawAmbient();
+    if (state === 'explode') drawExplode(dt);
+    else drawCloud(dt);
+  }
+  drawBursts(dt);
+
+  /* запасной плавный фейд, если WebAudio недоступен */
+  if (musicStarted && !actx && musicEl.volume < 0.7) {
+    musicEl.volume = Math.min(0.7, musicEl.volume + dt * 0.25);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+/* ================= запуск ================= */
+makeSprites();
+fit();
+makeCloud();
+window.addEventListener('resize', fit);
+window.addEventListener('orientationchange', () => setTimeout(fit, 120));
+try { tg?.onEvent?.('viewportChanged', fit); } catch (e) {}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
